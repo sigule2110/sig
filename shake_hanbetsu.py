@@ -6,7 +6,7 @@
       --jac-cont-pct 72.7 --jac-end-pct 27.3 --sjac-pct 0
 
   --g            通常時プレイ数（アプリの確率表示の分母と同じ）
-  --bell         アプリの「ベル回数」。解析の ベルA（1/12.8〜1/12.1）として扱う
+  --bell         アプリの「ベル回数」。ベル合算（A+B, 1/10.3〜1/9.6）として扱う（アプリ表示は普段1/10付近 → 合算と確認）
   --suika        アプリの「スイカ回数」。スイカ合算（A+B）として扱う
   --jac-*-pct    BONUS TRIGGER CHANCE詳細の割合。回数は「終了JAC回数 = BT回数」から逆算
   --bt           終了したBT回数（省略時は BIG回数。BT中に撮ったときは BIG-1 を指定）
@@ -148,7 +148,7 @@ def main():
             logs[s] += sum(k * math.log(p) for k, p in zip(ks, ps) if k) + (a.g - sum(ks)) * math.log(1 - sum(ps))
 
     for key, label, table in (("cherry", "チェリー", CHERRY),
-                              ("suika", "スイカ(合算)", SUIKA), ("bell", "ベルA", BELL_A)):
+                              ("suika", "スイカ(合算)", SUIKA), ("bell", "ベル(合算)", BELL_ALL)):
         k = getattr(a, key)
         if k is None:
             continue
