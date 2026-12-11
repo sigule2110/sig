@@ -29,6 +29,8 @@ SETTINGS = [1, 2, 5, 6]
 PAYOUT = {1: 98.6, 2: 100.6, 5: 103.0, 6: 106.1}
 PAYOUT_FULL = {1: 100.4, 2: 102.4, 5: 104.9, 6: 108.1}  # 完全攻略時
 SEC_PER_G = 4.5
+PREFERENCE = [5, 6, 1, 2]   # 打ちたい順（本人の希望）
+WARN_S2 = 0.30              # 設定2がこれ以上なら警告
 
 # 通常時の確率分母
 BIG = {1: 350.460, 2: 327.680, 5: 341.333, 6: 297.891}
@@ -182,10 +184,13 @@ def main():
         raise SystemExit("全設定が否定された。入力を確認して")
     w = {s: math.exp(v - m) if v > NEG_INF else 0.0 for s, v in logs.items()}
     tot = sum(w.values())
-    print("\n設定  事後確率")
-    for s in SETTINGS:
+    print("\n設定  事後確率   （打ちたい順 5→6→1→2）")
+    for s in PREFERENCE:
         p = w[s] / tot
         print(f"  {s}   {p * 100:5.1f}%  {'█' * round(p * 40)}")
+    p2 = w[2] / tot
+    if p2 >= WARN_S2:
+        print(f"\n⚠ 設定2警戒：{p2 * 100:.1f}%（初当たり軽いがBT継続43%）")
     table = PAYOUT if a.no_full else PAYOUT_FULL
     exp_payout = sum(w[s] / tot * table[s] for s in SETTINGS)
     high = (w[5] + w[6]) / tot
