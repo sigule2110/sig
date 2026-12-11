@@ -1,61 +1,158 @@
 #!/usr/bin/env python3
-"""L ShakeBT 設定判別（ベイズ推定・二項分布）
+"""L ShakeBT（SHAKE BONUS TRIGGER / 大都技研）設定判別 — ベイズ推定
 
-使い方:
-  python3 shake_hanbetsu.py --g 673 --big 3 --reg 0 --cherry 15 --suika 12 [--bell 52]
+使い方（ダイトモ「現在の中断データ」の値を入れる）:
+  python3 shake_hanbetsu.py --g 673 --big 3 --reg 0 --cherry 15 --suika 12 --bell 52 \
+      --jac-cont-pct 72.7 --jac-end-pct 27.3 --sjac-pct 0
 
---g は「通常時プレイ数」（アプリの確率表示の分母と同じ）。
-ベルはアプリの集計範囲が解析値と違う可能性が高いため、--use-bell を付けたときだけ判別に使う。
-確率は kenslo65536 掲載の近似値。
+  --g            通常時プレイ数（アプリの確率表示の分母と同じ）
+  --bell         アプリの「ベル回数」。解析の ベルA（1/12.8〜1/12.1）として扱う
+  --suika        アプリの「スイカ回数」。スイカ合算（A+B）として扱う
+  --jac-*-pct    BONUS TRIGGER CHANCE詳細の割合。回数は「終了JAC回数 = BT回数」から逆算
+  --bt           終了したBT回数（省略時は BIG回数。BT中に撮ったときは BIG-1 を指定）
+  --jac-cont / --jac-end / --sjac   JAC回数が分かっているなら直接指定（%より優先）
+  --trophy       コパンダトロフィー 例: --trophy 銅 イナズマ
+  --screen       BIG終了画面 例: --screen 青 青 黄   （金・黒は設定示唆なしなので入れない）
+  --voice        REGチャレンジベル時のボイス 例: --voice OK Excellent
+
+数値の出典: kenslo65536 / 1geki / nana-press / pachiseven / chonborista（各サイト一致を確認済み）
+終了画面・ボイスの出現率は kenslo の「予測値」なので、尤度を弱め（--hint-weight, 既定0.5乗）で使う。
 """
 import argparse
 import math
 
 SETTINGS = [1, 2, 5, 6]
-TABLE = {
-    "big":    {1: 350.460, 2: 327.680, 5: 341.333, 6: 297.891},
-    "reg":    {1: 425.558, 2: 332.670, 5: 409.600, 6: 297.891},
-    "cherry": {1: 36.90090, 2: 36.40889, 5: 35.89047, 6: 33.60821},
-    "suika":  {1: 65.47053, 2: 63.62718, 5: 60.01465, 6: 58.40998},
-    "bell":   {1: 10.29954, 2: 10.20016, 5: 9.89970, 6: 9.59953},
+PAYOUT = {1: 98.6, 2: 100.6, 5: 103.0, 6: 106.1}
+
+# 通常時の確率分母
+BIG = {1: 350.460, 2: 327.680, 5: 341.333, 6: 297.891}
+REG = {1: 425.558, 2: 332.670, 5: 409.600, 6: 297.891}
+CHERRY = {1: 36.90090, 2: 36.40889, 5: 35.89047, 6: 33.60821}
+SUIKA = {1: 65.47053, 2: 63.62718, 5: 60.01465, 6: 58.40998}       # スイカ合算(A+B)
+BELL_ALL = {1: 10.29954, 2: 10.20016, 5: 9.89970, 6: 9.59953}      # ベル合算(A+B)
+BELL_B = {1: 51.5, 2: 49.7, 5: 48.0, 6: 46.6}
+# ベルA = 合算 − ベルB（→ 12.87 / 12.83 / 12.47 / 12.09、公表値 12.8/12.8/12.5/12.1 と一致）
+BELL_A = {s: 1 / (1 / BELL_ALL[s] - 1 / BELL_B[s]) for s in SETTINGS}
+
+# BT中 JAC 振り分け (SJAC, 継続JAC, 終了JAC)
+JAC = {1: (0.025, 0.475, 0.500), 2: (0.025, 0.405, 0.570),
+       5: (0.025, 0.525, 0.450), 6: (0.025, 0.375, 0.600)}
+
+# コパンダトロフィー: 出たら否定される設定
+TROPHY_MIN = {"銅": 2, "イナズマ": 5, "虹": 6}
+
+# BIG終了画面（kenslo予測値, %）
+SCREEN = {
+    "青": {1: 60.55, 2: 57.42, 5: 54.30, 6: 50.00},
+    "黄": {1: 35.94, 2: 37.11, 5: 37.89, 6: 38.67},
+    "緑": {1: 3.13, 2: 4.69, 5: 6.25, 6: 7.81},
+    "紫": {1: 0.39, 2: 0.78, 5: 1.56, 6: 3.13},
+    "虹": {1: 0.0, 2: 0.0, 5: 0.0, 6: 0.39},
 }
-LABEL = {"big": "BIG", "reg": "REG", "cherry": "チェリー", "suika": "スイカ", "bell": "ベル"}
+# REGチャレンジベル入賞時ボイス（kenslo予測値, %）
+VOICE = {
+    "OK": {1: 79.69, 2: 75.78, 5: 71.48, 6: 68.36},
+    "Feel": {1: 15.63, 2: 16.80, 5: 17.58, 6: 18.36},
+    "Excellent": {1: 3.13, 2: 4.30, 5: 5.47, 6: 6.64},
+    "Unbelievable": {1: 1.56, 2: 3.13, 5: 4.69, 6: 6.25},
+    "Amazing": {1: 0.0, 2: 0.0, 5: 0.78, 6: 0.39},
+}
+NEG_INF = float("-inf")
 
 
-def loglik(k, n, denom):
+def binom_ll(k, n, denom):
     p = 1 / denom
     return k * math.log(p) + (n - k) * math.log(1 - p)
+
+
+def safe_log(x):
+    return math.log(x) if x > 0 else NEG_INF
+
+
+def resolve_jac(a):
+    """JAC回数 (sjac, cont, end) を返す。無ければ None。"""
+    if a.jac_end is not None:
+        return (a.sjac or 0, a.jac_cont or 0, a.jac_end)
+    if a.jac_end_pct is None or a.jac_cont_pct is None:
+        return None
+    end = a.bt if a.bt is not None else a.big
+    if not end or a.jac_end_pct <= 0:
+        return None
+    total = round(end / (a.jac_end_pct / 100))
+    cont = round(total * a.jac_cont_pct / 100)
+    sjac = round(total * (a.sjac_pct or 0) / 100)
+    if sjac + cont + end != total:
+        raise SystemExit(f"JAC回数の逆算が合わない（合計{total}, SJAC{sjac}+継続{cont}+終了{end}）。"
+                         "--bt か --jac-cont/--jac-end/--sjac で直接指定して")
+    # 逆算した回数で%が再現できるか確認
+    for name, cnt, pct in (("継続", cont, a.jac_cont_pct), ("終了", end, a.jac_end_pct)):
+        if abs(cnt / total * 100 - pct) > 0.06:
+            raise SystemExit(f"{name}JAC {cnt}/{total}={cnt / total * 100:.1f}% がアプリ表示{pct}%と不一致。"
+                             "BT中に撮った場合は --bt に終了したBT数を指定して")
+    return (sjac, cont, end)
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--g", type=int, required=True)
-    for key in TABLE:
-        ap.add_argument(f"--{key}", type=int)
-    ap.add_argument("--use-bell", action="store_true")
-    ap.add_argument("--prior", type=float, nargs=4, default=[1, 1, 1, 1],
-                    metavar=("S1", "S2", "S5", "S6"))
+    for k in ("big", "reg", "cherry", "suika", "bell", "bt", "jac_cont", "jac_end", "sjac"):
+        ap.add_argument("--" + k.replace("_", "-"), dest=k, type=int)
+    for k in ("jac_cont_pct", "jac_end_pct", "sjac_pct"):
+        ap.add_argument("--" + k.replace("_", "-"), dest=k, type=float)
+    ap.add_argument("--trophy", nargs="*", default=[], choices=list(TROPHY_MIN))
+    ap.add_argument("--screen", nargs="*", default=[], choices=list(SCREEN))
+    ap.add_argument("--voice", nargs="*", default=[], choices=list(VOICE))
+    ap.add_argument("--hint-weight", type=float, default=0.5)
+    ap.add_argument("--prior", type=float, nargs=4, default=[1, 1, 1, 1], metavar=("S1", "S2", "S5", "S6"))
     a = ap.parse_args()
 
-    used = [k for k in TABLE if getattr(a, k) is not None and (k != "bell" or a.use_bell)]
-    print(f"通常時 {a.g}G")
-    for k in TABLE:
-        v = getattr(a, k)
-        if v is None:
-            continue
-        rate = f"1/{a.g / v:.1f}" if v else "-"
-        mark = "" if k in used else "（判別に不使用）"
-        print(f"  {LABEL[k]}: {v}回 {rate}{mark}")
+    logs = {s: math.log(a.prior[i]) for i, s in enumerate(SETTINGS)}
+    lines = [f"通常時 {a.g}G"]
 
-    logs = {}
-    for i, s in enumerate(SETTINGS):
-        logs[s] = math.log(a.prior[i]) + sum(loglik(getattr(a, k), a.g, TABLE[k][s]) for k in used)
+    for key, label, table in (("big", "BIG", BIG), ("reg", "REG", REG), ("cherry", "チェリー", CHERRY),
+                              ("suika", "スイカ(合算)", SUIKA), ("bell", "ベルA", BELL_A)):
+        k = getattr(a, key)
+        if k is None:
+            continue
+        rate = f"1/{a.g / k:.1f}" if k else "-"
+        lines.append(f"  {label:<10} {k:>4}回 {rate:>8}   (設定1 1/{table[1]:.1f} 〜 設定6 1/{table[6]:.1f})")
+        for s in SETTINGS:
+            logs[s] += binom_ll(k, a.g, table[s])
+
+    jac = resolve_jac(a)
+    if jac:
+        sj, co, en = jac
+        tot = sj + co + en
+        lines.append(f"  BT中JAC    SJAC{sj} 継続{co} 終了{en}（継続割合 {co / tot * 100:.1f}%  設定1 47.5 / 2 40.5 / 5 52.5 / 6 37.5）")
+        for s in SETTINGS:
+            ps, pc, pe = JAC[s]
+            logs[s] += sj * math.log(ps) + co * math.log(pc) + en * math.log(pe)
+
+    for t in a.trophy:
+        lines.append(f"  トロフィー {t}（設定{TROPHY_MIN[t]}以上濃厚）")
+        for s in SETTINGS:
+            if s < TROPHY_MIN[t]:
+                logs[s] = NEG_INF
+    for name, obs, table in (("終了画面", a.screen, SCREEN), ("ボイス", a.voice, VOICE)):
+        if obs:
+            lines.append(f"  {name}     {' '.join(obs)}（予測値・{a.hint_weight}乗で反映）")
+        for o in obs:
+            for s in SETTINGS:
+                logs[s] += a.hint_weight * safe_log(table[o][s] / 100)
+
+    print("\n".join(lines))
     m = max(logs.values())
-    tot = sum(math.exp(v - m) for v in logs.values())
+    if m == NEG_INF:
+        raise SystemExit("全設定が否定された。入力を確認して")
+    w = {s: math.exp(v - m) if v > NEG_INF else 0.0 for s, v in logs.items()}
+    tot = sum(w.values())
     print("\n設定  事後確率")
     for s in SETTINGS:
-        p = math.exp(logs[s] - m) / tot
+        p = w[s] / tot
         print(f"  {s}   {p * 100:5.1f}%  {'█' * round(p * 40)}")
+    exp_payout = sum(w[s] / tot * PAYOUT[s] for s in SETTINGS)
+    high = (w[5] + w[6]) / tot
+    print(f"\n設定5以上 {high * 100:.1f}%   期待機械割 {exp_payout:.1f}%")
 
 
 if __name__ == "__main__":
